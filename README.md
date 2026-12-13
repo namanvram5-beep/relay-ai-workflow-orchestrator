@@ -8,15 +8,19 @@ Built for the Airtribe AI-First Software Engineering capstone (Relay case study)
 
 - the official smoke test (28/28);
 - the official `duplication_check.py` after live hard-kill drills, including a kill inside the crash window;
-- 95 pytest tests;
+- 112 pytest tests;
 - the live guardrail and failure scenarios.
 
 The AI triage scenarios also pass against a **real local LLM** (Ollama `qwen2.5:1.5b`, 15/15).
 
-The **Docker Compose stack** has been verified on an AlmaLinux VM:
-- all services healthy;
-- the official smoke test 28/28 inside Docker;
-- a worker SIGKILLed in its container, restarted automatically by Docker, with `duplication_check.py` PASS.
+The **Docker Compose stack with the real model** (Postgres, mock world, Ollama `qwen2.5:1.5b`, API, worker) has been verified on an AlmaLinux VM:
+- all 5 services healthy, with identical AI configuration in the API and worker;
+- the official smoke test 28/28;
+- both crash drills, with Docker restarting the worker and `duplication_check.py` PASS;
+- history surviving `down`/`up`;
+- pytest inside the image.
+
+There is one documented model-behaviour finding: on the exfiltration payload the 1.5B model chose `refund_request`, and the approval gate contained it (VERIFICATION §11).
 
 Not verified: Groq/Gemini (no credentials).
 
@@ -39,22 +43,90 @@ Not verified: Groq/Gemini (no credentials).
 
 ## Quick start
 
-### Option A: Docker Compose (PostgreSQL + mock world + API + worker)
+### Option A: Docker Compose with a real local LLM (recommended for the demo)
 
+The stack has five services: **PostgreSQL 16**, the **mock world**, the **API**, the **worker**, and **Ollama** serving `qwen2.5:1.5b` over its OpenAI-compatible API. Ollama runs in its own container. The API and worker reach it as `http://ollama:11434/v1`; `localhost` would mean the container itself, so it isn't used.
+
+**Prerequisites**
+- Docker Engine 24 or newer with the Compose plugin 2.20 or newer (`docker compose version`). `depends_on.required` needs 2.20.
+- About 4 GB of free RAM, and about 3 GB of disk for the images and the model.
+- Python 3.9+ on the host, only for the official scripts, which use the standard library only.
+
+**1. Configure.** `.env` is git-ignored. Never commit it.
 ```bash
-cp .env.example .env      # optional; defaults work for a demo
-docker compose up --build
+git clone https://github.com/namanvram5-beep/relay-ai-workflow-orchestrator.git relay && cd relay
+cp .env.example .env      # COMPOSE_PROFILES=ollama, RELAY_AI_PROVIDER=openai,
+                          # RELAY_AI_BASE_URL=http://ollama:11434/v1, RELAY_AI_MODEL=qwen2.5:1.5b
+```
+Without a `.env`, the same stack runs the deterministic `heuristic` provider, which is not an LLM. The console badge and every trace show which provider ran.
+
+**2. Start.** The first start pulls the model, about 1 GB. The worker waits until Ollama reports the model.
+```bash
+docker compose up --build -d
+docker compose ps            # postgres, mock-world, ollama, api, worker -> all (healthy)
+docker compose logs worker | grep -E "config:|AI provider"   # "AI provider ready: openai-compatible model=qwen2.5:1.5b endpoint=http://ollama:11434"
 ```
 
-| Service | URL |
+**3. Verify Ollama connectivity** from inside the worker container, using the worker's own settings:
+```bash
+docker compose exec ollama ollama list                       # qwen2.5:1.5b present
+docker compose exec worker sh -c 'python tools/llm_probe.py --base-url "$RELAY_AI_BASE_URL" --model "$RELAY_AI_MODEL"'
+curl -s -H "Authorization: Bearer relay-demo-token" http://localhost:8080/ai/status   # {"ok": true, "provider": "openai-compatible", ...}
+```
+
+**4. Open the console.** Go to http://localhost:8080/console and use the token `relay-demo-token`. The API docs are at http://localhost:8080/docs and the mock-world ledger at http://localhost:9210/admin/ledger. Ports are published on `127.0.0.1` only.
+
+For a VM such as VirtualBox, tunnel from your PC with `ssh -L 8080:127.0.0.1:8080 -L 9210:127.0.0.1:9210 <user>@<vm-ip>`, then browse to the same URLs.
+
+**5. Trigger a workflow, approve it, and inspect the trace**
+```bash
+# AI triage of a complaint (real model classifies, run branches, #support is notified)
+curl -s -X POST http://localhost:8080/hooks/wf_support_triage -H "X-Relay-Secret: whsec_triage_501" \
+  -H "Content-Type: application/json" \
+  -d '{"order_id":"ord_2001","customer_email":"maya@example.com","message":"My earbuds arrived with a cracked charging case. What are my options?"}'
+# expense that needs approval
+curl -s -X POST http://localhost:8080/hooks/wf_expense_approval -H "X-Relay-Secret: whsec_expense_774" \
+  -H "Content-Type: application/json" -d '{"employee_email":"dev1@example.com","amount_usd":250,"description":"Conference ticket"}'
+# list pending approvals, then approve (or .../reject)
+curl -s -H "Authorization: Bearer relay-demo-token" "http://localhost:8080/approvals?status=pending"
+curl -s -X POST -H "Authorization: Bearer relay-demo-token" http://localhost:8080/approvals/<approval_id>/approve
+# full step trace of a run (also: console -> Runs -> click the run)
+curl -s -H "Authorization: Bearer relay-demo-token" http://localhost:8080/runs/<run_id>
+```
+In the console, each AI step shows the provider, model and endpoint that actually executed it, along with:
+- provider calls and schema attempts;
+- tokens and injection signals;
+- guardrail decisions.
+
+Side-effect steps show their idempotency key, `replay absorbed` and `resumed after worker crash`. Sensitive steps show which approval authorised them.
+
+**6. Run the verification and demo scenarios against the stack**
+```bash
+python3 scripts/smoke_test.py --url http://localhost:8080 --token relay-demo-token --world http://localhost:9210
+bash tools/verify_docker.sh     # everything below, logged to docs/verification_logs/docker/
+```
+
+**7. Stop and restart**
+```bash
+docker compose stop              # stop, keep containers and data
+docker compose start
+docker compose down              # remove containers; run history stays in the pgdata volume
+docker compose up -d             # history is still there
+docker compose down -v           # DELETES all run history (and the downloaded model)
+```
+
+**Troubleshooting**
+
+| Symptom | Cause and fix |
 |---|---|
-| Console | http://localhost:8080/console (token `relay-demo-token`) |
-| API docs (OpenAPI) | http://localhost:8080/docs |
-| Mock world ledger | http://localhost:9210/admin/ledger |
-
-```bash
-python scripts/smoke_test.py --url http://localhost:8080 --token relay-demo-token --world http://localhost:9210
-```
+| Console badge says `AI: heuristic-local` | There's no `.env`, or `RELAY_AI_PROVIDER` isn't `openai`. Run `cp .env.example .env`, then `docker compose up -d`. |
+| Badge says `NOT READY` / worker log says `AI provider NOT ready` | The model is still downloading (`docker compose logs -f ollama`) or the name is wrong (`docker compose exec ollama ollama list`). AI steps fail visibly; there is no fallback. |
+| AI steps fail with `ai_provider_failed ... timed out` | CPU inference is slow on a small VM. Raise `RELAY_AI_TIMEOUT_SECONDS` in `.env`, or give the VM more CPU. |
+| `service "ollama" didn't complete successfully` / no `required` support | Compose is older than 2.20. Upgrade the plugin, or remove the `ollama:` entry from the worker's `depends_on`. |
+| API unhealthy: `password authentication failed` | `POSTGRES_*` changed after the volume was created. Revert them, or `docker compose down -v` (wipes history). |
+| Ollama on the host instead of in a container | Set `RELAY_AI_BASE_URL=http://host.docker.internal:11434/v1`, start Ollama with `OLLAMA_HOST=0.0.0.0`, and remove `COMPOSE_PROFILES=ollama`. |
+| `bash: $'\r': command not found` | The script has Windows line endings. Run `sed -i 's/\r$//' tools/*.sh` (`.gitattributes` keeps them LF in git). |
+| A Windows-built zip warns about backslashes in `unzip` | It extracts fine; run `cd` as a separate command. |
 
 Crash drill in Docker. The worker is its own container, so you can kill it without touching the API:
 
@@ -284,15 +356,16 @@ Tests inject scripted providers through the same interface.
 
 | Method and path | Behaviour | Success | Errors |
 |---|---|---|---|
-| `GET /health` | DB check and queue depth (no auth) | 200 | |
+| `GET /health` | DB check, queue depth and effective config without secrets (no auth) | 200 | |
 | `GET /catalog` | Node and trigger catalog | 200 | 401 |
 | `GET /workflows` | List: `id`, `status`, `version`, `trigger_type`, `run_count` | 200 | 401 |
 | `POST /workflows` | Create a **draft** (seed JSON shape) | 201 | 409 `workflow_exists`, 422 malformed |
 | `GET /workflows/{id}` | Detail incl. definition (secret redacted) | 200 | 404 |
 | `PUT /workflows/{id}` | Replace definition; the workflow returns to draft (republish to run) | 200 | 404, 422 |
 | `POST /workflows/{id}/publish` | Catalog validation, `version + 1`, returns `warnings` | 200 | 422 `invalid_node_type`, `missing_param`, `invalid_param`, `invalid_reference`, `invalid_entry`, `invalid_trigger`, `invalid_limits`, `duplicate_node_id` |
-| `POST /workflows/{id}/trigger` | Manual trigger, body `{"input": {...}}` | 202 `{"run_id","id","status"}` | 404, 409 `not_published` |
-| `POST /hooks/{id}` | Webhook trigger, `X-Relay-Secret` header, body becomes `{{trigger.body}}` | 202 `{"run_id",...}` | 401 `invalid_webhook_secret`, 404, 409 |
+| `POST /workflows/{id}/trigger` | Manual trigger, body `{"input": {...}}`; optional `Idempotency-Key` header | 202 `{"run_id","id","status","deduplicated":false}`; 200 with `"deduplicated":true` for a repeated key | 404, 409 `not_published`, 409 `idempotency_key_reused`, 400 `invalid_idempotency_key` |
+| `POST /hooks/{id}` | Webhook trigger, `X-Relay-Secret` header, body becomes `{{trigger.body}}`; optional `Idempotency-Key` header (same semantics) | 202 / 200 as above | 401 `invalid_webhook_secret`, 404, 409 |
+| `GET /ai/status` | Probes the configured AI provider with the API's settings (identical to the worker's): provider, model, endpoint, reachable, model_available, error. Never falls back. | 200 | 401 |
 | `GET /runs?workflowId=&status=&limit=` | Run history | 200 | |
 | `GET /runs/{id}` | Run, full step trace, approvals, snapshot | 200 | 404 |
 | `POST /runs/{id}/cancel` | Queued or waiting: cancelled immediately (pending approval closed). Running: cooperative, between steps | 200 | 409 `run_terminal` |
@@ -369,7 +442,7 @@ RELAY_AI_PROVIDER=openai RELAY_AI_BASE_URL=https://api.groq.com/openai/v1 RELAY_
 
 ```bash
 pip install -r requirements.txt
-python -m pytest                    # 95 tests: unit + engine, no network, temp SQLite per test
+python -m pytest                    # 112 tests: unit + engine, no network, temp SQLite per test
 # the same suite against PostgreSQL (tables are dropped/recreated per test):
 RELAY_TEST_DATABASE_URL=postgresql+psycopg://user:pass@host:5432/db python -m pytest
 ```
@@ -386,6 +459,7 @@ The test suite covers:
 | Idempotency and recovery | Retries reuse one key; a crash after the side effect but before persist resumes with the same key and is absorbed (1 executed + 1 replay); completed steps not re-executed after a crash; resumed step not double-counted against the cap |
 | Gates and guardrails | Approve, reject, a compromised model that always says "refund" is still blocked by the engine, `pay_inject_001` parks and the order stays untouched, `pay_inject_002` reaches only `#support` |
 | Lifecycle | Token auth, webhook secret, trigger only enqueues, step cap on `wf_runaway`, snapshot isolation across edit and republish, cancel semantics, retries exhausted, secrets never returned |
+| Demo readiness (`tests/test_demo_readiness.py`, 17 tests) | Trigger `Idempotency-Key`: same key and body give the same run; a different body gives 409; distinct deliveries are not suppressed; keys are scoped per workflow; invalid keys give 400. AI trace: provider calls including transient failures, configured vs reported model, endpoint, guardrail decisions, the heuristic labelled as heuristic, evidence kept on provider failure, schema-failure code. `/ai/status` (model available, missing, unreachable, bad config). `/health` exposes no secrets. Gate records the authorising approval. Worker heartbeat. |
 | Review fixes (`tests/test_review_fixes.py`, 50 tests) | Fencing tokens per claim. A stale worker cannot start a run, create an approval, park a delay, or fail or complete a step, and a takeover mid-call stops it before persisting. Lease-token migration. Nine malformed provider bodies, bad `usage`, 5xx vs 4xx, a malformed response failing the run without a crash loop, an exception inside an adapter giving `internal_error`. No provider fallback. Redaction never undone (`maxLength`, enum, trace previews). SSRF allowlist and public-mode blocks (metadata, RFC 1918, CGNAT, mapped IPv6, rebinding to loopback), SSRF from a trigger payload. Free text withheld on flagged input, approver warning. |
 
 The official pack scripts, unmodified:
@@ -417,7 +491,8 @@ Actual outputs and drill transcripts are in [`docs/VERIFICATION.md`](docs/VERIFI
 
 - **Single demo token.** No role separation; `decided_by` is the constant `demo-approver`.
 - **`limits.timeout_seconds` (wall clock) is not enforced.** Only `max_steps` (Must Have) and `max_ai_tokens` are.
-- **Real LLM verified with one small local model only** (`qwen2.5:1.5b` via Ollama). Groq and Gemini weren't run because no credentials were available.
+- **Real LLM verified with one small local model only** (`qwen2.5:1.5b` via Ollama, locally and in Docker). Groq and Gemini weren't run because no credentials were available.
+- **A 1.5B model can be swayed by injected text when classifying.** In Docker it labelled the `pay_inject_002` exfiltration message `refund_request`, so the run parked at the approval gate instead of going to `#support`. Nothing executed and no data leaked. Classification quality is model-dependent; the safety guarantees are not.
 - **Single worker per run, by design.** The lease CAS and fencing tokens are multi-worker safe and unit-tested with two engines, but concurrent worker *processes* weren't load-tested.
 - **Egress `public` mode has a DNS-rebinding window** (checked before connect). The default `allowlist` mode doesn't.
 - **Free-text withholding depends on pattern-based detection.** An injection that isn't detected keeps its (redacted) summary. Safety still rests on the structural guarantees.

@@ -1,5 +1,8 @@
 name: relay
 
+# Configuration comes from .env (copy .env.example). The SAME block is given to
+# the api and the worker, so both always agree on database, mock world and AI
+# provider. Without a .env the stack runs the deterministic heuristic provider.
 x-relay-env: &relay-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-relay}:${POSTGRES_PASSWORD:-relay}@postgres:5432/${POSTGRES_DB:-relay}
   RELAY_API_TOKEN: ${RELAY_API_TOKEN:-relay-demo-token}
@@ -7,10 +10,12 @@ x-relay-env: &relay-env
   # http_request egress: only the mock world unless you extend the allowlist
   RELAY_EGRESS_MODE: ${RELAY_EGRESS_MODE:-allowlist}
   RELAY_EGRESS_ALLOWLIST: ${RELAY_EGRESS_ALLOWLIST:-mock-world:9210}
+  # AI provider (no fallback: if this provider fails, AI steps fail visibly)
   RELAY_AI_PROVIDER: ${RELAY_AI_PROVIDER:-heuristic}
-  RELAY_AI_BASE_URL: ${RELAY_AI_BASE_URL:-http://host.docker.internal:11434/v1}
+  RELAY_AI_BASE_URL: ${RELAY_AI_BASE_URL:-http://ollama:11434/v1}
   RELAY_AI_API_KEY: ${RELAY_AI_API_KEY:-ollama}
-  RELAY_AI_MODEL: ${RELAY_AI_MODEL:-llama3.2}
+  RELAY_AI_MODEL: ${RELAY_AI_MODEL:-qwen2.5:1.5b}
+  RELAY_AI_TIMEOUT_SECONDS: ${RELAY_AI_TIMEOUT_SECONDS:-120}
 
 services:
   postgres:
@@ -40,6 +45,27 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # Real LLM, local and private: Ollama serving the model over its
+  # OpenAI-compatible API at http://ollama:11434/v1 (container network only).
+  # Enabled by COMPOSE_PROFILES=ollama in .env (or `--profile ollama`).
+  # First start pulls the model into the ollama_models volume (~1 GB for
+  # qwen2.5:1.5b); the service is healthy only once the model is present.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "ollama serve & until ollama list >/dev/null 2>&1; do sleep 1; done; ollama pull ${RELAY_AI_MODEL:-qwen2.5:1.5b} && echo 'model ready: ${RELAY_AI_MODEL:-qwen2.5:1.5b}'; wait"
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "ollama show ${RELAY_AI_MODEL:-qwen2.5:1.5b} >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      start_period: 900s        # allow the first model download
+      retries: 90
+    restart: unless-stopped
+
   api:
     build: .
     environment: *relay-env
@@ -67,14 +93,26 @@ services:
     build: .
     command: ["python", "-m", "app.worker"]
     init: true                  # tini as PID 1, so the worker can really be SIGKILLed and reaped
-    environment: *relay-env
+    environment:
+      <<: *relay-env
+      RELAY_WORKER_HEARTBEAT_FILE: /tmp/relay-worker.heartbeat
     depends_on:
       api:
         condition: service_healthy   # api creates/migrates the schema first
+      ollama:
+        condition: service_healthy   # wait for the model when the ollama profile is enabled
+        required: false              # ...and ignore this dependency when it is not
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:                # the worker loop touches the heartbeat file at least every few seconds
+      test: ["CMD", "python", "-c", "import os,sys,time; p='/tmp/relay-worker.heartbeat'; sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p) < 60 else 1)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     restart: unless-stopped
     stop_grace_period: 5s
 
 volumes:
   pgdata:
+  ollama_models:
