@@ -6,6 +6,10 @@ __pycache__/
 *.db-shm
 *.db-wal
 .venv/
+# local configuration and secrets (commit .env.example only)
 .env
+.env.*
+!.env.example
 .pytest_cache/
 *.log
+scratch/

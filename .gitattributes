@@ -1,0 +1,4 @@
+# Shell scripts and Docker files must keep LF endings so they run inside Linux containers/VMs.
+*.sh text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf
