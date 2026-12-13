@@ -1,0 +1,16 @@
+﻿============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-8.3.4, pluggy-1.7.0
+rootdir: C:\Users\emnaavr\Downloads\Air Tribe Cpastone\relay-capstone
+configfile: pytest.ini
+testpaths: tests
+plugins: anyio-4.16.0, platformdirs-4.14.10
+collected 112 items
+
+tests\test_ai_schema.py ...........                                      [  9%]
+tests\test_demo_readiness.py .................                           [ 25%]
+tests\test_engine.py .................                                   [ 40%]
+tests\test_review_fixes.py ............................................. [ 80%]
+.....                                                                    [ 84%]
+tests\test_validation_templates.py .................                     [100%]
+
+============================= 112 passed in 4.91s =============================

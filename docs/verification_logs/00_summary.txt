@@ -1,0 +1,13 @@
+﻿started 2026-12-13T20:04:30.3798402+05:30
+database: sqlite (relay.db); api=http://127.0.0.1:8081 world=http://127.0.0.1:9211; api config: {"database":"sqlite:///C:\\Users\\emnaavr\\Downloads\\Air Tribe Cpastone\\relay-capstone\\relay.db","mock_world_url":"http://127.0.0.1:9211","ai_provider":"heuristic","ai_model":"heuristic-v1","ai_endpoint":null,"egress_mode":"allowlist","lease_seconds":15.0}
+validate_pack exit=0
+drill delay : worker processes before start = 0
+drill delay exit=0 (0 = run succeeded AND duplication_check PASS)
+drill delay : worker processes after = 0
+drill inflight : worker processes before start = 0
+drill inflight exit=0 (0 = run succeeded AND duplication_check PASS)
+drill inflight : worker processes after = 0
+smoke_test exit=0
+demo_scenarios exit=0
+pytest exit=0
+finished 2026-12-13T20:06:19.6573863+05:30
